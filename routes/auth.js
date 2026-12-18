@@ -9,14 +9,7 @@ const OpenAI = require('openai');
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-const ALL_INTENTS = ['accept','decline','maybe','schedule','delegate','ask_info','check_in','negotiate','thank_you','apologize','introduce','custom'];
-const PLAN_LIMITS = {
-  free: { monthlyReplies: 15, intents: ['accept','decline','maybe','schedule','ask_info'], contacts: 1, reminders: 1 },
-  basic: { monthlyReplies: 50, intents: ['accept','decline','maybe','schedule','delegate','ask_info','check_in','negotiate','thank_you','apologize','introduce'], contacts: 20, reminders: 5 },
-  pro: { monthlyReplies: Infinity, intents: ALL_INTENTS, contacts: Infinity, reminders: Infinity },
-  premium: { monthlyReplies: Infinity, intents: ALL_INTENTS, contacts: Infinity, reminders: Infinity },
-  business: { monthlyReplies: Infinity, intents: ALL_INTENTS, contacts: Infinity, reminders: Infinity }
-};
+const { PLAN_LIMITS, PRO_PRICING, MINUTES_SAVED_PER_REPLY } = require('../config/plans');
 
 const CLIENT_EVENTS = new Set([
   'onboarding_voice_completed', 'onboarding_completed', 'account_registered',
@@ -24,7 +17,11 @@ const CLIENT_EVENTS = new Set([
   'contact_note_saved', 'contact_forgotten', 'first_success_shown',
   'memory_limit_shown', 'checkout_clicked', 'generation_error',
   'trial_started', 'trial_expired', 'recommendation_clicked',
-  'limit_reached_free', 'limit_reached_monthly', 'intent_locked_shown'
+  'limit_reached_free', 'limit_reached_monthly', 'intent_locked_shown',
+  // sent by the extension since 2.1 / 2.2; unknown names were refused with 400
+  // and sat in the extension's retry queue forever
+  'trial_expired_shown', 'checkout_completed', 'survey_shown', 'survey_clicked',
+  'invite_copied', 'feedback_submitted', 'upgrade_card_shown'
 ]);
 const CLIENT_EVENT_METADATA = new Set([
   'surface', 'plan', 'intent', 'outcome', 'errorType',
@@ -107,10 +104,10 @@ router.post('/login', async (req, res) => {
 
   try {
     let user = await db.getUserByEmail(email.toLowerCase());
-    if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+    if (!user) return res.status(401).json({ error: 'Invalid email or password', code: 'INVALID_CREDENTIALS' });
 
     const match = await bcrypt.compare(password, user.password_hash);
-    if (!match) return res.status(401).json({ error: 'Invalid email or password' });
+    if (!match) return res.status(401).json({ error: 'Invalid email or password', code: 'INVALID_CREDENTIALS' });
 
     // Pick up any Paddle payment made against this email while logged out.
     user = await applyPendingUpgrade(user);
@@ -131,7 +128,7 @@ router.post('/login', async (req, res) => {
     });
   } catch (err) {
     console.error('Login error:', err.message);
-    res.status(500).json({ error: 'Login failed. Please try again.' });
+    res.status(500).json({ error: 'Login failed. Please try again.', code: 'SERVER_ERROR' });
   }
 });
 
@@ -279,7 +276,8 @@ router.get('/me', validateToken, async (req, res) => {
         toneProfile: user.tone_profile || '', industry: user.industry || '',
         streakDays: user.streak_days || 0,
         totalReplies,
-        timeSaved: Math.round(totalReplies * 3.5),
+        timeSaved: Math.round(totalReplies * MINUTES_SAVED_PER_REPLY),
+        proPricing: PRO_PRICING,
         useCount: user.use_count || 0,
         monthlyUseCount: user.monthly_use_count || 0,
         replyChoiceCount,

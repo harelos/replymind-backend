@@ -6,18 +6,7 @@ const validateToken = require('../middleware/validateToken');
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-const ALL_INTENTS = ['accept','decline','maybe','schedule','delegate','ask_info','check_in','negotiate','thank_you','apologize','introduce','custom'];
-
-// Pro is sold as UNLIMITED replies and unlimited contact memory. It was capped at 200
-// replies / 50 contacts here, which would have hit paying customers with a wall we
-// told them did not exist. Free is gated on MEMORY (1 contact), not on reply count.
-const PLAN_LIMITS = {
-  free:     { monthlyReplies: 15,       intents: ['accept','decline','maybe','schedule','ask_info'], contacts: 1,        reminders: 1 },
-  basic:    { monthlyReplies: 50,       intents: ALL_INTENTS.filter(i => i !== 'custom'),            contacts: 20,       reminders: 5 },
-  pro:      { monthlyReplies: Infinity, intents: ALL_INTENTS,                                        contacts: Infinity, reminders: Infinity },
-  business: { monthlyReplies: Infinity, intents: ALL_INTENTS,                                        contacts: Infinity, reminders: Infinity },
-  premium:  { monthlyReplies: Infinity, intents: ALL_INTENTS,                                        contacts: Infinity, reminders: Infinity }
-};
+const { ALL_INTENTS, PLAN_LIMITS, MINUTES_SAVED_PER_REPLY } = require('../config/plans');
 
 const INTENT_PROMPTS = {
   accept: 'Write a positive, confirming reply that agrees to or accepts what was proposed in the message.',
@@ -34,11 +23,13 @@ const INTENT_PROMPTS = {
   custom: '' // Will be filled from user\'s custom prompt
 };
 
+// Plain labels: the extension's whole claim is that replies do not read as
+// generated, and emoji UI furniture is the loudest tell.
 const INTENT_LABELS = {
-  accept: '✅ Accept', decline: '❌ Decline', maybe: '🤔 Maybe',
-  schedule: '📅 Schedule', delegate: '➡️ Delegate', ask_info: '❓ More Info',
-  check_in: '🔄 Check In', negotiate: '💰 Negotiate', thank_you: '🙏 Thank You',
-  apologize: '😔 Apologize', introduce: '🤝 Introduce', custom: '✍️ Custom'
+  accept: 'Accept', decline: 'Decline', maybe: 'Maybe',
+  schedule: 'Schedule', delegate: 'Delegate', ask_info: 'More info',
+  check_in: 'Check in', negotiate: 'Negotiate', thank_you: 'Thank you',
+  apologize: 'Apologise', introduce: 'Introduce', custom: 'Custom'
 };
 
 function detectContext(text) {
@@ -52,12 +43,12 @@ function detectContext(text) {
 
 function contextLabel(context) {
   return {
-    sales_inquiry: '📩 Sales Inquiry',
-    complaint: '⚠️ Complaint',
-    vendor_outreach: '🤝 Vendor Outreach',
-    lead_followup: '🔄 Follow-up',
-    general: '💬 General'
-  }[context] || '💬 General';
+    sales_inquiry: 'Sales inquiry',
+    complaint: 'Complaint',
+    vendor_outreach: 'Vendor outreach',
+    lead_followup: 'Follow-up',
+    general: 'General'
+  }[context] || 'General';
 }
 
 router.post('/', validateToken, async (req, res) => {
@@ -170,7 +161,7 @@ Return ONLY a raw JSON object — no markdown, no backticks, no explanation:
         ? Math.max(0, limits.monthlyReplies - (updatedUser?.monthly_use_count || 0))
         : null;
 
-    const timeSaved = (updatedUser?.total_replies || 1) * 3.5; // 3.5 min saved per reply
+    const timeSaved = (updatedUser?.total_replies || 1) * MINUTES_SAVED_PER_REPLY; // estimate, see config/plans.js
 
     res.json({
       reply,

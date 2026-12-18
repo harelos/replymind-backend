@@ -7,14 +7,33 @@ const path = require('path');
 const Sentry = require("@sentry/node");
 const { nodeProfilingIntegration } = require("@sentry/profiling-node");
 
-// Optional Sentry Error Tracking (v8+ API compatible)
+// Sentry: on when SENTRY_DSN is set in the environment (Railway variables).
+// Request bodies carry the email being answered, so they never leave:
+// sendDefaultPii off and beforeSend drops body, cookies and auth headers.
+const PKG_VERSION = require('./package.json').version;
+function scrubSentryEvent(event) {
+  if (event.request) {
+    delete event.request.data;
+    delete event.request.cookies;
+    if (event.request.headers) {
+      delete event.request.headers.authorization;
+      delete event.request.headers.cookie;
+    }
+  }
+  delete event.user;
+  return event;
+}
 if (process.env.SENTRY_DSN) {
   try {
     Sentry.init({
       dsn: process.env.SENTRY_DSN,
+      environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'production',
+      release: 'replymind-backend@' + PKG_VERSION,
+      sendDefaultPii: false,
       integrations: [nodeProfilingIntegration()],
-      tracesSampleRate: 1.0,
-      profilesSampleRate: 1.0,
+      tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0.05),
+      profilesSampleRate: Number(process.env.SENTRY_PROFILES_SAMPLE_RATE || 0),
+      beforeSend: scrubSentryEvent,
     });
   } catch (e) {
     console.warn('Sentry init skipped:', e.message);
@@ -49,12 +68,14 @@ app.use('/api/convertiq', require('./routes/convertiq'));
 app.use('/api/leads', require('./routes/leads'));
 
 // Health check
+// Health check: the extension's outage message and any uptime monitor read this.
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', version: '2.0.0' });
+  res.json({ status: 'ok', service: 'replymind-backend', version: PKG_VERSION, sentry: Boolean(process.env.SENTRY_DSN) });
 });
+app.get('/api/health', (req, res) => res.redirect(307, '/health'));
 
 // 404
-app.use((req, res) => res.status(404).json({ error: 'Not found' }));
+app.use((req, res) => res.status(404).json({ error: 'Not found', code: 'NOT_FOUND' }));
 
 // Sentry v8+ Error Handler
 if (process.env.SENTRY_DSN && typeof Sentry.setupExpressErrorHandler === 'function') {
@@ -69,6 +90,8 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 3000;
 
+module.exports = { app, scrubSentryEvent };
+
 async function start() {
   await initDB();
   app.listen(PORT, () => {
@@ -77,7 +100,7 @@ async function start() {
   });
 }
 
-start().catch(err => {
+if (require.main === module) start().catch(err => {
   console.error('Failed to start server:', err.message);
   console.error(err.stack);
   process.exit(1);

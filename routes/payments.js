@@ -38,6 +38,19 @@ const PRICE_MAP = {
   pri_01kxcn5637qsqer3pf7vptrrxd: { product: 'convertiq', plan: 'studio' },   // $2868/yr
 };
 
+// ── ReplyMind ── v2.2.0 pricing: Pro $9/mo and $69/yr. The Paddle price ids are
+// set in the environment (PADDLE_PRICE_PRO_MONTHLY / PADDLE_PRICE_PRO_ANNUAL)
+// once the prices exist in Paddle, so no code change is needed to switch on.
+// The $19/$180 ids above stay mapped: anyone who bought them keeps Pro.
+function priceMap() {
+  const map = { ...PRICE_MAP };
+  const monthly = (process.env.PADDLE_PRICE_PRO_MONTHLY || '').trim();
+  const annual = (process.env.PADDLE_PRICE_PRO_ANNUAL || '').trim();
+  if (/^pri_[a-z0-9]+$/.test(monthly)) map[monthly] = { product: 'replymind', plan: 'pro' };
+  if (/^pri_[a-z0-9]+$/.test(annual)) map[annual] = { product: 'replymind', plan: 'pro' };
+  return map;
+}
+
 function verifySignature(rawBody, sigHeader, secret) {
   if (!secret || !sigHeader) return false;
   const parts = {};
@@ -77,7 +90,7 @@ function extract(data) {
   // The price id is the source of truth: it is set by Paddle, not by our own page,
   // so it cannot be tampered with by whoever opened the checkout.
   const priceId = firstPriceId(data);
-  const byPrice = PRICE_MAP[priceId];
+  const byPrice = priceMap()[priceId];
   return {
     email,
     plan: byPrice?.plan || null,
@@ -181,3 +194,5 @@ router.post('/webhook', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.extract = extract;
+module.exports.priceMap = priceMap;
