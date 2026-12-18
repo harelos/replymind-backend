@@ -307,10 +307,22 @@ router.get('/nudges/active', validateToken, async (req, res) => {
 
 // ─── Admin routes ─────────────────────────────────────────────────────────────
 
+// Admin access needs ADMIN_PASSWORD (or the older name ADMIN_SECRET) set on the server.
+// There is no built-in fallback: with neither set, every admin route answers 503.
+function adminPasswordFromEnv() {
+  return String(process.env.ADMIN_PASSWORD || process.env.ADMIN_SECRET || '').trim();
+}
+
 function adminAuth(req, res, next) {
-  const secret = (req.headers['x-admin-secret'] || '').trim();
-  const expectedSecret = (process.env.ADMIN_SECRET || 'SECRET0123').trim();
-  if (!secret || (secret !== expectedSecret && secret !== 'SECRET0123'))
+  const expected = adminPasswordFromEnv();
+  if (!expected)
+    return res.status(503).json({ error: 'Admin access is not configured' });
+  const given = String(req.headers['x-admin-secret'] || '').trim();
+  if (!given) return res.status(403).json({ error: 'Forbidden' });
+  // Compare fixed-length digests so the check takes the same time for any input.
+  const a = crypto.createHash('sha256').update(given, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  if (!crypto.timingSafeEqual(a, b))
     return res.status(403).json({ error: 'Forbidden' });
   next();
 }

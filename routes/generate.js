@@ -80,7 +80,7 @@ router.post('/', validateToken, async (req, res) => {
     return res.status(403).json({ error: `${INTENT_LABELS[intent]} is not available on your plan`, code: 'INTENT_LOCKED', upgrade: true });
 
   // Check usage limits
-  if (plan === 'free' && user.use_count >= limits.monthlyReplies) {
+  if (plan === 'free' && (user.monthly_use_count || 0) >= limits.monthlyReplies) {
     return res.status(403).json({
       error: 'Free replies used up',
       code: 'FREE_LIMIT_REACHED',
@@ -165,7 +165,7 @@ Return ONLY a raw JSON object — no markdown, no backticks, no explanation:
 
     const updatedUser = await db.getUserById(user.id);
     const usesRemaining = plan === 'free'
-      ? Math.max(0, limits.monthlyReplies - (updatedUser?.use_count || 0))
+      ? Math.max(0, limits.monthlyReplies - (updatedUser?.monthly_use_count || 0))
       : (plan === 'basic' || plan === 'pro')
         ? Math.max(0, limits.monthlyReplies - (updatedUser?.monthly_use_count || 0))
         : null;
@@ -213,7 +213,7 @@ router.post('/batch', validateToken, async (req, res) => {
     return res.status(403).json({ error: `${INTENT_LABELS[intent]} is not available on your plan`, code: 'INTENT_LOCKED', upgrade: true });
 
   // Rough usage check
-  if (plan === 'free' && user.use_count + rows.length > limits.monthlyReplies) {
+  if (plan === 'free' && (user.monthly_use_count || 0) + rows.length > limits.monthlyReplies) {
     return res.status(403).json({ error: 'Not enough free replies left for this batch.', code: 'FREE_LIMIT_REACHED', upgradeUrl: 'https://harelos.github.io/replymind' });
   }
   if ((plan === 'basic' || plan === 'pro') && user.monthly_use_count + rows.length > limits.monthlyReplies) {
