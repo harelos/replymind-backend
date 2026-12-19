@@ -42,7 +42,8 @@ if (process.env.SENTRY_DSN) {
 
 const app = express();
 
-// Allow all origins in development — tighten this when deploying to Railway
+// Cross-origin: the extensions and the sites call this API from their own origins.
+app.set('trust proxy', 1); // one hop: Cloudflare Tunnel / Railway edge, so req.ip is the visitor
 app.use(cors());
 
 // Paddle webhook needs the RAW body for signature verification, so parse it as a
@@ -69,8 +70,16 @@ app.use('/api/leads', require('./routes/leads'));
 
 // Health check
 // Health check: the extension's outage message and any uptime monitor read this.
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', service: 'replymind-backend', version: PKG_VERSION, sentry: Boolean(process.env.SENTRY_DSN) });
+// { ok, service, uptime } is what the uptime monitor reads; 503 when the database is unreachable.
+const STARTED_AT = Date.now();
+app.get('/health', async (req, res) => {
+  let db = 'up';
+  try { await require('./db/database').ping(); } catch (e) { db = 'down'; }
+  const ok = db === 'up';
+  res.status(ok ? 200 : 503).json({
+    ok, status: ok ? 'ok' : 'degraded', service: 'replymind-backend', serves: ['replymind', 'convertiq'],
+    uptime: Math.round((Date.now() - STARTED_AT) / 1000), version: PKG_VERSION, sentry: Boolean(process.env.SENTRY_DSN), db,
+  });
 });
 app.get('/api/health', (req, res) => res.redirect(307, '/health'));
 
@@ -93,8 +102,15 @@ const PORT = process.env.PORT || 3000;
 module.exports = { app, scrubSentryEvent };
 
 async function start() {
-  await initDB();
-  app.listen(PORT, () => {
+  // The database may still be starting (one compose up): try for about a minute.
+  for (let i = 1; ; i++) {
+    try { await initDB(); break; } catch (e) {
+      if (i >= 30) throw e;
+      console.log('waiting for the database (' + i + '): ' + e.message);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`ReplyMind backend running on port ${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
   });

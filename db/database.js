@@ -6,12 +6,25 @@ if (!process.env.DATABASE_URL) {
   process.exit(1);
 }
 
-// Railway internal Postgres doesn't need SSL; external does
-const isInternal = process.env.DATABASE_URL.includes('.railway.internal');
+// No SSL inside one private network: Railway's internal host, or the unified server's own
+// Postgres container (host "postgres", localhost). DATABASE_SSL=off/on overrides. External: SSL.
+const isInternal = process.env.DATABASE_URL.includes('.railway.internal')
+  || /@(postgres|localhost|127\.0\.0\.1)(:\d+)?\//.test(process.env.DATABASE_URL);
+const sslOff = process.env.DATABASE_SSL ? process.env.DATABASE_SSL === 'off' : isInternal;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: isInternal ? false : { rejectUnauthorized: false }
+  ssl: sslOff ? false : { rejectUnauthorized: false },
+  max: Number(process.env.DATABASE_POOL_MAX || 10),
 });
+
+// A dropped connection (database restart, network blip) must not kill the API: without this
+// listener node exits on the pool's 'error' event. Queries fail until the database is back.
+pool.on('error', (err) => console.error('database connection lost:', err.message));
+
+// Health checks: one round trip, at most 2 s.
+function ping() {
+  return Promise.race([pool.query('SELECT 1'), new Promise((_, reject) => setTimeout(() => reject(new Error('db timeout')), 2000))]);
+}
 
 // ─── Schema initialization ───────────────────────────────────────────────────
 async function initDB() {
@@ -786,4 +799,4 @@ const db = {
   }
 };
 
-module.exports = { ...db, initDB, pool };
+module.exports = { ...db, initDB, pool, ping };
