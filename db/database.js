@@ -118,7 +118,15 @@ async function initDB() {
         PRIMARY KEY (user_id, product)
       );
 
-      -- ConvertIQ audit usage (free tier = 3 audits/month)
+      -- ConvertIQ free audits: one row per visitor (signed-in user or hashed IP) per UTC day.
+      CREATE TABLE IF NOT EXISTS convertiq_usage (
+        who   VARCHAR(80) NOT NULL,              -- 'u:<user id>' | 'ip:<sha256 of the IP, 32 chars>' | 'all'
+        day   DATE NOT NULL DEFAULT CURRENT_DATE,
+        n     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (who, day)
+      );
+
+      -- ConvertIQ audit history (user_id is NULL for an audit run without an account)
       CREATE TABLE IF NOT EXISTS audits (
         id SERIAL PRIMARY KEY,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -499,6 +507,33 @@ const db = {
       [userId]
     );
     return rows[0].n;
+  },
+
+  // Atomic: one statement claims a slot only while the count is under the cap, so two
+  // audits fired at the same moment can never both take the 10th slot.
+  async claimAuditSlot(who, cap) {
+    const { rows } = await pool.query(
+      `INSERT INTO convertiq_usage (who, day, n) VALUES ($1, CURRENT_DATE, 1)
+       ON CONFLICT (who, day) DO UPDATE SET n = convertiq_usage.n + 1
+       WHERE convertiq_usage.n < $2
+       RETURNING n`,
+      [who, cap]
+    );
+    return rows.length ? rows[0].n : null; // null = cap reached
+  },
+
+  // Gives a slot back when the audit failed (the model or the network let us down, not the user).
+  async releaseAuditSlot(who) {
+    await pool.query(
+      `UPDATE convertiq_usage SET n = GREATEST(n - 1, 0) WHERE who = $1 AND day = CURRENT_DATE`, [who]
+    );
+  },
+
+  async auditsToday(who) {
+    const { rows } = await pool.query(
+      `SELECT n FROM convertiq_usage WHERE who = $1 AND day = CURRENT_DATE`, [who]
+    );
+    return rows.length ? rows[0].n : 0;
   },
 
   async saveAudit(userId, url, score, monthlyLeak) {

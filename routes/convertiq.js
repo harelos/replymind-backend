@@ -13,23 +13,31 @@
 // It also never returns a problem without the exact copy that fixes it.
 
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const OpenAI = require('openai');
 const db = require('../db/database');
-const validateToken = require('../middleware/validateToken');
+const optionalToken = require('../middleware/optionalToken');
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+// The key comes from the environment only (never from this file). The client is made on
+// first use, so a server without the key still starts and answers /health.
+let openai = null;
+const ai = () => (openai = openai || new OpenAI({ apiKey: process.env.OPENAI_API_KEY }));
 const MODEL = process.env.CONVERTIQ_MODEL || 'gpt-4o-mini';
 const PRODUCT = 'convertiq';
 
-// Free is capped on AUDITS. Operator and Studio are unlimited: an operator who is
-// scared to run an audit is an operator who will not renew.
-const PLANS = {
-  free:     { audits: 3,        adCongruence: false, rewrite: false, competitor: false, whiteLabel: false },
-  operator: { audits: Infinity, adCongruence: true,  rewrite: true,  competitor: true,  whiteLabel: false },
-  studio:   { audits: Infinity, adCongruence: true,  rewrite: true,  competitor: true,  whiteLabel: true  },
-};
-const planOf = p => PLANS[p] || PLANS.free;
+// 19.12.2026: ConvertIQ is a free lead magnet for ProfitNod. Every audit is complete (all
+// leaks, the replacement copy, the winners, the ad-to-page check), no account needed.
+// The only limit: CONVERTIQ_FREE_PER_DAY audits a day per visitor (signed-in user, or
+// IP when signed out; default 10) and CONVERTIQ_GLOBAL_PER_DAY for everyone together
+// (default 400) so a scraper cannot run up the model bill. Paid Operator/Studio
+// accounts from before keep unlimited audits.
+const FREE_PER_DAY = () => Math.max(1, parseInt(process.env.CONVERTIQ_FREE_PER_DAY, 10) || 10);
+const GLOBAL_PER_DAY = () => Math.max(1, parseInt(process.env.CONVERTIQ_GLOBAL_PER_DAY, 10) || 400);
+const PAID = new Set(['operator', 'studio']);
+const visitor = req => (req.userId ? 'u:' + req.userId
+  : 'ip:' + crypto.createHash('sha256').update('convertiq|' + (req.ip || '')).digest('hex').slice(0, 32));
+const nextUtcMidnight = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.toISOString(); };
 
 // The Winner Index, encoded. These are the patterns that repeatedly won in real DTC
 // media buying (hair, skin, supplements, apparel), not textbook CRO.
@@ -142,81 +150,105 @@ function estimateLeak(score, metrics) {
   return Math.round(extraOrders * aov);
 }
 
-router.post('/audit', validateToken, async (req, res) => {
+function cleanPageData(p) {
+  if (!p || typeof p !== 'object' || typeof p.text !== 'string' || !p.text.trim()) return null;
+  const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+  const list = (v, n, m) => (Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, n).map(x => x.slice(0, m)) : []);
+  return {
+    url: str(p.url, 2000), title: str(p.title, 300), text: str(p.text, 9000), price: str(p.price, 500), fold: str(p.fold, 3000),
+    headings: list(p.headings, 30, 200), ctas: list(p.ctas, 25, 80), images: list(p.images, 20, 120), forms: list(p.forms, 20, 60),
+  };
+}
+
+router.post('/audit', optionalToken, async (req, res) => {
+  const pageData = cleanPageData((req.body || {}).pageData);
+  if (!pageData) return res.status(400).json({ error: 'No page content supplied.', code: 'NO_PAGE_DATA' });
+  const { ad, brand, metrics } = req.body || {};
+
+  const plan = req.userId ? await db.getEntitlement(req.userId, PRODUCT).catch(() => 'free') : 'free';
+  const unlimited = PAID.has(plan);
+  const who = visitor(req);
+  const perDay = FREE_PER_DAY();
+  let claimed = [];
+  const release = () => Promise.all(claimed.map(w => db.releaseAuditSlot(w).catch(() => {})));
+
   try {
-    const plan = await db.getEntitlement(req.userId, PRODUCT);
-    const limits = planOf(plan);
-
-    const used = await db.countAuditsThisMonth(req.userId);
-    if (used >= limits.audits) {
-      return res.status(403).json({
-        error: 'Free plan includes 3 audits a month.',
-        code: 'AUDIT_LIMIT_REACHED',
-        plan, used, limit: limits.audits,
-      });
+    if (!unlimited) {
+      const n = await db.claimAuditSlot(who, perDay);
+      if (n === null) {
+        return res.status(429).json({ error: `That's today's ${perDay} free audits. More tomorrow.`, code: 'DAILY_LIMIT',
+          limit: perDay, used: perDay, resetsAt: nextUtcMidnight() });
+      }
+      claimed.push(who);
+      const all = await db.claimAuditSlot('all', GLOBAL_PER_DAY());
+      if (all === null) {
+        await release();
+        return res.status(503).json({ error: 'ConvertIQ is very busy today. Try again in a few hours.', code: 'BUSY' });
+      }
+      claimed.push('all');
+    }
+    if (!process.env.OPENAI_API_KEY) {
+      await release();
+      return res.status(503).json({ error: 'Audits are paused for maintenance. Try again soon.', code: 'NOT_CONFIGURED' });
     }
 
-    const { pageData, ad, brand, metrics } = req.body || {};
-    if (!pageData || !pageData.text) {
-      return res.status(400).json({ error: 'No page content supplied.', code: 'NO_PAGE_DATA' });
-    }
-
-    // Ad congruence is the paid feature. Do not silently run it for free users:
-    // tell them what they are missing, by name.
-    const adAllowed = limits.adCongruence && ad;
-
-    const completion = await openai.chat.completions.create({
+    const adText = typeof ad === 'string' && ad.trim() ? ad.slice(0, 3000) : null;
+    const completion = await ai().chat.completions.create({
       model: MODEL,
       response_format: { type: 'json_object' },
       temperature: 0.4,
       messages: [
         { role: 'system', content: SYSTEM },
-        { role: 'user', content: buildPrompt({ pageData, ad: adAllowed ? ad : null, brand, metrics }) },
+        { role: 'user', content: buildPrompt({ pageData, ad: adText, brand: typeof brand === 'string' ? brand.slice(0, 500) : null, metrics }) },
       ],
     });
 
-    const result = JSON.parse(completion.choices[0].message.content);
-
-    // Free users see the top leak only. They can see there is money on the floor,
-    // and exactly how many more leaks they are not being shown.
-    const allLeaks = Array.isArray(result.leaks) ? result.leaks : [];
-    result.totalLeaks = allLeaks.length;
-    if (!limits.rewrite) {
-      result.leaks = allLeaks.slice(0, 1).map(l => ({ ...l, fix: null, winner: null, locked: true }));
-      result.lockedLeaks = Math.max(0, allLeaks.length - 1);
-    }
-    if (ad && !limits.adCongruence) {
-      result.adCongruence = { checked: false, locked: true, score: 0,
-        verdict: 'Ad-to-page congruence is an Operator feature. It is where most DTC ad spend actually dies.', gaps: [] };
+    let result;
+    try { result = JSON.parse(completion.choices[0].message.content); } catch (_) { result = null; }
+    if (!result || typeof result !== 'object') {
+      await release();
+      return res.status(502).json({ error: 'The audit came back garbled. Run it again, it will not count.', code: 'AUDIT_FAILED' });
     }
 
+    result.leaks = Array.isArray(result.leaks) ? result.leaks : [];
+    result.totalLeaks = result.leaks.length;
+    result.lockedLeaks = 0;
     result.monthlyLeak = estimateLeak(result.score, metrics);
     result.plan = plan;
-    result.auditsUsed = used + 1;
-    result.auditsLimit = limits.audits === Infinity ? null : limits.audits;
+    const used = unlimited ? null : await db.auditsToday(who).catch(() => null);
+    result.auditsPerDay = unlimited ? null : perDay;
+    result.auditsUsedToday = used;
+    result.auditsLeftToday = unlimited || used === null ? null : Math.max(0, perDay - used);
 
-    await db.saveAudit(req.userId, pageData.url || '', result.score || 0, result.monthlyLeak || 0);
-    await db.logEvent(req.userId, 'convertiq_audit', {
-      url: pageData.url, score: result.score, plan, ad: !!adAllowed,
-    }).catch(() => {});
-
+    await db.saveAudit(req.userId || null, pageData.url || '', result.score || 0, result.monthlyLeak || 0).catch(() => {});
+    if (req.userId) {
+      await db.logEvent(req.userId, 'convertiq_audit', { url: pageData.url, score: result.score, plan, ad: !!adText }).catch(() => {});
+    }
     res.json(result);
   } catch (err) {
-    console.error('convertiq/audit', err);
-    res.status(500).json({ error: 'Audit failed.', code: 'AUDIT_FAILED' });
+    await release();
+    console.error('convertiq/audit', err && err.message);
+    res.status(500).json({ error: 'Audit failed. It did not count. Try again.', code: 'AUDIT_FAILED' });
   }
 });
 
-router.get('/me', validateToken, async (req, res) => {
-  const plan = await db.getEntitlement(req.userId, PRODUCT);
-  const used = await db.countAuditsThisMonth(req.userId);
-  const limits = planOf(plan);
-  res.json({
-    plan,
-    features: { ...limits, audits: limits.audits === Infinity ? null : limits.audits },
-    auditsUsed: used,
-    history: await db.getAudits(req.userId, 10),
-  });
+router.get('/me', optionalToken, async (req, res) => {
+  try {
+    const plan = req.userId ? await db.getEntitlement(req.userId, PRODUCT) : 'free';
+    const unlimited = PAID.has(plan);
+    const used = await db.auditsToday(visitor(req));
+    res.json({
+      plan,
+      signedIn: !!req.userId,
+      features: { auditsPerDay: unlimited ? null : FREE_PER_DAY(), adCongruence: true, rewrite: true, competitor: true, whiteLabel: plan === 'studio' },
+      auditsUsedToday: used,
+      auditsLeftToday: unlimited ? null : Math.max(0, FREE_PER_DAY() - used),
+      history: req.userId ? await db.getAudits(req.userId, 10) : [],
+    });
+  } catch (err) {
+    console.error('convertiq/me', err && err.message);
+    res.status(500).json({ error: 'Could not read usage.', code: 'ME_FAILED' });
+  }
 });
 
 module.exports = router;

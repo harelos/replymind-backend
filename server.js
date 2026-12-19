@@ -50,6 +50,9 @@ app.use(cors());
 // Buffer for that path only, BEFORE the JSON parser consumes the stream.
 app.use('/api/payments/webhook', express.raw({ type: '*/*', limit: '256kb' }));
 
+// ConvertIQ sends the page it audits (up to ~9 KB of text plus headings and CTAs): its own,
+// larger limit. Everything else keeps 10 KB.
+app.use('/api/convertiq', express.json({ limit: '64kb' }));
 app.use(express.json({ limit: '10kb' }));
 
 // Serve admin panel (no-cache so updates render immediately)
