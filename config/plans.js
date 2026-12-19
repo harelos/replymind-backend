@@ -3,6 +3,10 @@
 // extension shows and the limits the server enforces cannot drift apart.
 const ALL_INTENTS = ['accept','decline','maybe','schedule','delegate','ask_info','check_in','negotiate','thank_you','apologize','introduce','custom'];
 const FREE_INTENTS = ['accept','decline','maybe','schedule','ask_info'];
+// v2.3.0: the 3-word bar ("push to Thu, keep price firm" + Enter). Works on every
+// plan, Free included, and counts toward the plan's monthly replies. Not one of
+// the 5/12 intent chips, so it is not in the lists above.
+const DIRECTION_INTENT = 'direction';
 
 // Free: 15 replies a month, 5 intents, 3 remembered contacts (contact memory
 // lives in the extension; the number here is what /me reports).
@@ -21,4 +25,4 @@ const PRO_PRICING = { currency: 'USD', monthly: 9, annual: 69, annualPerMonth: 5
 // the extension labels it as one.
 const MINUTES_SAVED_PER_REPLY = 3.5;
 
-module.exports = { ALL_INTENTS, FREE_INTENTS, PLAN_LIMITS, PRO_PRICING, MINUTES_SAVED_PER_REPLY };
+module.exports = { ALL_INTENTS, FREE_INTENTS, DIRECTION_INTENT, PLAN_LIMITS, PRO_PRICING, MINUTES_SAVED_PER_REPLY };
