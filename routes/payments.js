@@ -11,6 +11,7 @@
 // (required for signature verification).
 
 const express = require('express');
+const { report } = require('../lib/sentryScrub');
 const router = express.Router();
 const crypto = require('crypto');
 const db = require('../db/database');
@@ -185,6 +186,7 @@ router.post('/webhook', async (req, res) => {
     // Other events acknowledged and ignored.
   } catch (err) {
     console.error('paddle_webhook_error', err.message);
+    report(err, 'paddle_webhook');
     // A non-2xx response asks Paddle to retry instead of silently losing a paid
     // activation when the database is temporarily unavailable or a price is unmapped.
     return res.status(500).json({ error: 'fulfillment_failed' });
