@@ -1,11 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const OpenAI = require('openai');
 const db = require('../db/database');
 const { report } = require('../lib/sentryScrub');
 const validateToken = require('../middleware/validateToken');
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const { ai, MODEL: AI_MODEL, params: aiParams } = require('../lib/ai');
 
 const { ALL_INTENTS, PLAN_LIMITS, MINUTES_SAVED_PER_REPLY, DIRECTION_INTENT } = require('../config/plans');
 const { antiSlop } = require('../lib/antiSlopFilter');
@@ -137,15 +136,15 @@ router.post('/', validateToken, async (req, res) => {
   const ownSignoff = voiceRules(voiceTraits).traits?.signoff || '';
 
   try {
-    const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
+    const completion = await ai().chat.completions.create(aiParams({
+      model: AI_MODEL,
       max_tokens: 600,
       temperature: 0.5,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: `Reply to this message:\n\n${messageText.trim().slice(0, 2000)}` }
       ]
-    });
+    }));
 
     let reply;
     try {
@@ -171,7 +170,7 @@ router.post('/', validateToken, async (req, res) => {
       prompt_tokens: usage.prompt_tokens || 0,
       completion_tokens: usage.completion_tokens || 0,
       total_tokens: usage.total_tokens || 0,
-      model: 'gpt-4o-mini',
+      model: AI_MODEL,
       intent, context: detectedContext
     });
 
@@ -272,15 +271,15 @@ Context: ${row.context || 'general outreach'}.
 Original message/notes: ${row.notes || ''}`;
 
       try {
-        const completion = await openai.chat.completions.create({
-          model: 'gpt-4o-mini',
+        const completion = await ai().chat.completions.create(aiParams({
+          model: AI_MODEL,
           max_tokens: 600,
           temperature: 0.7,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: prompt }
           ]
-        });
+        }));
         
         const raw = completion.choices[0].message.content.trim();
         const reply = JSON.parse(raw.replace(/```json|```/g, '').trim());
@@ -292,7 +291,7 @@ Original message/notes: ${row.notes || ''}`;
           prompt_tokens: usage.prompt_tokens || 0,
           completion_tokens: usage.completion_tokens || 0,
           total_tokens: usage.total_tokens || 0,
-          model: 'gpt-4o-mini',
+          model: AI_MODEL,
           intent, context: 'batch_campaign'
         });
 

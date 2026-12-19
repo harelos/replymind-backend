@@ -15,15 +15,13 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
-const OpenAI = require('openai');
 const db = require('../db/database');
 const optionalToken = require('../middleware/optionalToken');
 
 // The key comes from the environment only (never from this file). The client is made on
 // first use, so a server without the key still starts and answers /health.
-let openai = null;
-const ai = () => (openai = openai || new OpenAI({ apiKey: process.env.OPENAI_API_KEY }));
-const MODEL = process.env.CONVERTIQ_MODEL || 'gpt-4o-mini';
+const { ai, MODEL: AI_MODEL, params: aiParams } = require('../lib/ai');
+const MODEL = process.env.CONVERTIQ_MODEL || AI_MODEL;
 const PRODUCT = 'convertiq';
 
 // 19.12.2026: ConvertIQ is a free lead magnet for ProfitNod. Every audit is complete (all
@@ -193,7 +191,7 @@ router.post('/audit', optionalToken, async (req, res) => {
     }
 
     const adText = typeof ad === 'string' && ad.trim() ? ad.slice(0, 3000) : null;
-    const completion = await ai().chat.completions.create({
+    const completion = await ai().chat.completions.create(aiParams({
       model: MODEL,
       response_format: { type: 'json_object' },
       temperature: 0.4,
@@ -201,7 +199,7 @@ router.post('/audit', optionalToken, async (req, res) => {
         { role: 'system', content: SYSTEM },
         { role: 'user', content: buildPrompt({ pageData, ad: adText, brand: typeof brand === 'string' ? brand.slice(0, 500) : null, metrics }) },
       ],
-    });
+    }));
 
     let result;
     try { result = JSON.parse(completion.choices[0].message.content); } catch (_) { result = null; }

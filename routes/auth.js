@@ -6,9 +6,8 @@ const db = require('../db/database');
 const { report } = require('../lib/sentryScrub');
 const crypto = require('crypto');
 const validateToken = require('../middleware/validateToken');
-const OpenAI = require('openai');
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const { ai, MODEL: AI_MODEL, params: aiParams } = require('../lib/ai');
 
 const { PLAN_LIMITS, PRO_PRICING, MINUTES_SAVED_PER_REPLY } = require('../config/plans');
 
@@ -207,15 +206,15 @@ router.post('/reply-choice', validateToken, async (req, res) => {
         `Intent: ${c.intent}, Context: ${c.context}, Feedback: ${c.feedback || 'none'}, Language: ${c.language}`
       ).join('\n');
 
-      const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
+      const completion = await ai().chat.completions.create(aiParams({
+        model: AI_MODEL,
         max_tokens: 300,
         temperature: 0.5,
         messages: [
           { role: 'system', content: `You are analyzing a user's email reply preferences. Based on their choices of reply intents and feedback, generate a concise tone profile (max 400 chars) describing how this person prefers to communicate. Include: formality level, directness, warmth, common intent patterns, and any language preferences. Write in second person ("You prefer...").` },
           { role: 'user', content: `Here are the user's last ${choices.length} reply choices:\n${summary}` }
         ]
-      });
+      }));
 
       const generatedTone = completion.choices[0].message.content.trim().slice(0, 500);
       await db.updateUser(req.userId, { tone_profile: generatedTone });
