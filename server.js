@@ -1,45 +1,24 @@
 require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const { initDB } = require('./db/database');
-
-const path = require('path');
 const Sentry = require("@sentry/node");
-const { nodeProfilingIntegration } = require("@sentry/profiling-node");
+const { scrubSentryEvent, sentryOptions } = require('./lib/sentryScrub');
 
 // Sentry: on when SENTRY_DSN is set in the environment (Railway variables).
-// Request bodies carry the email being answered, so they never leave:
-// sendDefaultPii off and beforeSend drops body, cookies and auth headers.
+// Request bodies carry the email being answered and sign-in details, so they
+// never leave: see lib/sentryScrub.js for the one list of what a report keeps.
 const PKG_VERSION = require('./package.json').version;
-function scrubSentryEvent(event) {
-  if (event.request) {
-    delete event.request.data;
-    delete event.request.cookies;
-    if (event.request.headers) {
-      delete event.request.headers.authorization;
-      delete event.request.headers.cookie;
-    }
-  }
-  delete event.user;
-  return event;
-}
 if (process.env.SENTRY_DSN) {
   try {
-    Sentry.init({
-      dsn: process.env.SENTRY_DSN,
-      environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'production',
-      release: 'replymind-backend@' + PKG_VERSION,
-      sendDefaultPii: false,
-      integrations: [nodeProfilingIntegration()],
-      tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0.05),
-      profilesSampleRate: Number(process.env.SENTRY_PROFILES_SAMPLE_RATE || 0),
-      beforeSend: scrubSentryEvent,
-    });
+    Sentry.init(sentryOptions(process.env, PKG_VERSION));
   } catch (e) {
     console.warn('Sentry init skipped:', e.message);
   }
 }
 
+const express = require('express');
+const cors = require('cors');
+const { initDB } = require('./db/database');
+
+const path = require('path');
 const app = express();
 
 // Cross-origin: the extensions and the sites call this API from their own origins.

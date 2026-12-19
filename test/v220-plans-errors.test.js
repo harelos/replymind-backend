@@ -100,6 +100,6 @@ test('server: /health with version, Sentry scrub drops body and auth', async () 
   assert.strictEqual(h.json.sentry, false);
   const ev = scrubSentryEvent({ user: { email: 'x@y.z' }, request: { data: { messageText: 'Hi Dana' }, cookies: { a: 1 }, headers: { authorization: 'Bearer t', 'user-agent': 'x' } } });
   assert.strictEqual(JSON.stringify(ev).includes('Hi Dana'), false);
-  assert.strictEqual(ev.request.headers.authorization, undefined);
+  assert.strictEqual(ev.request.headers && ev.request.headers.authorization, undefined);
   assert.strictEqual(ev.user, undefined);
 });

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const OpenAI = require('openai');
 const db = require('../db/database');
+const { report } = require('../lib/sentryScrub');
 const validateToken = require('../middleware/validateToken');
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -210,6 +211,7 @@ router.post('/', validateToken, async (req, res) => {
     if (err.name === 'AbortError' || err.message?.includes('timeout'))
       return res.status(504).json({ error: 'AI is taking too long. Please try again.', code: 'TIMEOUT' });
     console.error('Generate error:', err.message);
+    report(err, 'generate');
     res.status(500).json({ error: 'Something went wrong on our end. Please try again.', code: 'SERVER_ERROR' });
   }
 });
@@ -313,6 +315,7 @@ Original message/notes: ${row.notes || ''}`;
     res.json({ results });
   } catch (err) {
     console.error('Batch error:', err.message);
+    report(err, 'generate_batch');
     res.status(500).json({ error: 'Failed to process batch campaign.', code: 'SERVER_ERROR' });
   }
 });

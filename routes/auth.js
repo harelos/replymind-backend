@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../db/database');
+const { report } = require('../lib/sentryScrub');
 const crypto = require('crypto');
 const validateToken = require('../middleware/validateToken');
 const OpenAI = require('openai');
@@ -92,6 +93,7 @@ router.post('/register', async (req, res) => {
     });
   } catch (err) {
     console.error('Register error:', err.message);
+    report(err, 'register');
     res.status(500).json({ error: 'Registration failed. Please try again.' });
   }
 });
@@ -128,6 +130,7 @@ router.post('/login', async (req, res) => {
     });
   } catch (err) {
     console.error('Login error:', err.message);
+    report(err, 'login');
     res.status(500).json({ error: 'Login failed. Please try again.', code: 'SERVER_ERROR' });
   }
 });
