@@ -100,6 +100,23 @@ function extract(data) {
   };
 }
 
+// Paddle reports every product of the account to every address, so this server also hears about our other apps
+// (24.12.2026: a ProfitNod trial's three events were answered with an error and retried 60 times each). Those are
+// acknowledged and left alone. A price of OUR products that is missing from the map still answers 500, so a paid
+// upgrade is never lost quietly; an event that names no product at all is treated the same way.
+const OUR_PRODUCTS = new Set(['pro_01kpnyav8s2cfnbhx29sdmhe7w', 'pro_01kxcn55632ekgb4q820mx3js8']); // ReplyMind, ConvertIQ
+function isOtherProduct(data) {
+  const ids = [];
+  for (const list of [data.items, data.line_items]) {
+    if (!Array.isArray(list)) continue;
+    for (const it of list) {
+      const id = it && ((it.price && it.price.product_id) || (it.product && it.product.id) || it.product_id);
+      if (id) ids.push(id);
+    }
+  }
+  return ids.length > 0 && !ids.some((id) => OUR_PRODUCTS.has(id));
+}
+
 function requireKnownPurchase(purchase) {
   if (!purchase.plan || !purchase.product) {
     throw new Error(`Unknown Paddle price: ${purchase.priceId || 'missing'}`);
@@ -166,6 +183,7 @@ router.post('/webhook', async (req, res) => {
 
   const type = evt.event_type;
   const data = evt.data || {};
+  if (isOtherProduct(data)) return res.json({ received: true, ignored: 'other_product' });
 
   try {
     if (type === 'transaction.completed' || type === 'subscription.activated' || type === 'subscription.created') {
@@ -198,3 +216,4 @@ router.post('/webhook', async (req, res) => {
 module.exports = router;
 module.exports.extract = extract;
 module.exports.priceMap = priceMap;
+module.exports.isOtherProduct = isOtherProduct;
